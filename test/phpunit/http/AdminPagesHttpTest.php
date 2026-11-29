@@ -190,6 +190,87 @@ class AdminPagesHttpTest extends DolibarrPageTestCase
 
         self::assertPageIsHealthy($relativePath . ' [action=' . $action . ']', $response);
     }
+    /**
+     * A redirect_uris value posted with a real newline is stored as separate
+     * URIs, and the edit page afterwards shows them on separate real lines:
+     * the textarea must not escape the newlines into a literal "\n".
+     */
+    public function testOauthClientCardKeepsRealNewlinesInRedirectUris(): void
+    {
+        $pdo = self::pdo();
+        $stmt = $pdo->prepare("INSERT INTO llx_smartauth_oauth_clients"
+            . " (ref, client_id, client_secret, name, description, redirect_uris, allowed_scopes,"
+            . "  allowed_grants, is_confidential, require_pkce, status, fk_user_author, datec, entity)"
+            . " VALUES (?, ?, ?, ?, ?, '[]', 'openid profile', 'authorization_code', 1, 0, 1, 1, '2026-01-01 00:00:00', 1)");
+        $stmt->execute([
+            'REALNL-1', 'real-nl-client-id', 'probe-secret', 'Real newline client',
+            'Seeded by testOauthClientCardKeepsRealNewlinesInRedirectUris',
+        ]);
+        $id = (int) $pdo->lastInsertId();
+        $this->assertGreaterThan(0, $id, 'The probe OAuth client was not seeded');
+
+        $card = self::MODULE_URL . '/admin/smartauth_oauth_client_card.php';
+        $editPath = $card . '?id=' . $id . '&action=edit&token=' . self::csrfTokenFrom('admin/smartauth_oauth_client_card.php');
+
+        // (a) POST with a real newline between the two URIs: stored as two URIs.
+        $editPage = $this->get($editPath);
+        self::assertSame(200, $editPage['status'], 'The client edit form did not render');
+        $this->assertSame(
+            1,
+            preg_match('/name="token" value="([^"]+)"/', $editPage['body'], $m),
+            'No CSRF token on the edit form'
+        );
+        $postResponse = self::request('POST', $card, [
+            'token' => $m[1],
+            'action' => 'update',
+            'id' => (string) $id,
+            'name' => 'Real newline client',
+            'description' => '',
+            'redirect_uris' => "http://localhost/cb\nhttps://example.com/cb",
+            'allowed_scopes' => ['openid', 'profile'],
+            'allowed_grants' => ['authorization_code'],
+            'require_pkce' => '0',
+            'access_token_lifetime' => '3600',
+            'refresh_token_lifetime' => '2592000',
+            'fk_service_user' => '0',
+        ]);
+        self::assertSame(
+            302,
+            $postResponse['status'],
+            'The update did not redirect (HTTP ' . $postResponse['status'] . '): '
+                . substr(strip_tags($postResponse['body']), 0, 300)
+        );
+
+        $row = $pdo->query("SELECT redirect_uris FROM llx_smartauth_oauth_clients WHERE rowid = " . $id);
+        $this->assertNotFalse($row, 'The seeded OAuth client row disappeared');
+        $stored = json_decode((string) $row->fetchColumn(), true);
+        $this->assertSame(
+            ['http://localhost/cb', 'https://example.com/cb'],
+            $stored,
+            'The posted real newline was not split into separate URIs'
+        );
+
+        // (b) The edit page shows the two URIs on separate real lines, not a literal "\n".
+        $response = $this->get($editPath);
+        self::assertSame(200, $response['status'], 'The client edit form did not render again');
+        $this->assertSame(
+            1,
+            preg_match('~<textarea[^>]*name="redirect_uris"[^>]*>(.*?)</textarea>~s', $response['body'], $m),
+            'The edit page has no redirect_uris textarea'
+        );
+        $this->assertStringContainsString(
+            "http://localhost/cb\nhttps://example.com/cb",
+            $m[1],
+            'The edit textarea does not show the URIs on separate real lines'
+        );
+        $this->assertStringNotContainsString(
+            '\\n',
+            $m[1],
+            'The edit textarea escapes the newlines into a literal backslash-n'
+        );
+
+        $pdo->exec("DELETE FROM llx_smartauth_oauth_clients WHERE rowid = " . $id);
+    }
 
     /**
      * admin/*.php plus the root pages, discovered on disk.

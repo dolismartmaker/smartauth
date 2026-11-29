@@ -118,7 +118,9 @@ if ($action == 'add') {
 	$object->refresh_token_lifetime = GETPOST('refresh_token_lifetime', 'int');
 
 	// Redirect URIs - one per line
-	$redirectUrisRaw = GETPOST('redirect_uris', 'restricthtml');
+	// A literal "\n" (backslash-n) in the submitted or stored value is
+	// treated as a separator too, so re-saving cleans it up.
+	$redirectUrisRaw = str_replace('\\n', "\n", GETPOST('redirect_uris', 'restricthtml'));
 	$redirectUris = array_filter(array_map('trim', explode("\n", $redirectUrisRaw)));
 	$object->setRedirectUrisArray($redirectUris);
 
@@ -204,7 +206,9 @@ if ($action == 'update' && $id > 0) {
 	$object->refresh_token_lifetime = GETPOST('refresh_token_lifetime', 'int');
 
 	// Redirect URIs
-	$redirectUrisRaw = GETPOST('redirect_uris', 'restricthtml');
+	// A literal "\n" (backslash-n) in the submitted or stored value is
+	// treated as a separator too, so re-saving cleans it up.
+	$redirectUrisRaw = str_replace('\\n', "\n", GETPOST('redirect_uris', 'restricthtml'));
 	$redirectUris = array_filter(array_map('trim', explode("\n", $redirectUrisRaw)));
 	$object->setRedirectUrisArray($redirectUris);
 
@@ -380,7 +384,8 @@ if ($action == 'create') {
 	// Redirect URIs
 	print '<tr><td class="fieldrequired">' . $langs->trans("RedirectURIs") . '</td>';
 	print '<td>';
-	print '<textarea class="flat minwidth400" name="redirect_uris" rows="3" placeholder="https://example.com/callback">' . dol_escape_htmltag(GETPOST('redirect_uris', 'restricthtml')) . '</textarea>';
+	// keepn=1: without it dol_escape_htmltag turns real newlines into a literal "\n"
+	print '<textarea class="flat minwidth400" name="redirect_uris" rows="3" placeholder="https://example.com/callback">' . dol_escape_htmltag(GETPOST('redirect_uris', 'restricthtml'), 0, 1) . '</textarea>';
 	print '<br><span class="opacitymedium small">' . $langs->trans("RedirectURIsHelp") . '</span>';
 	print '</td></tr>';
 
@@ -499,8 +504,10 @@ if ($action == 'edit' && $object->id > 0) {
 	// Redirect URIs
 	print '<tr><td class="fieldrequired tdtop">' . $langs->trans("RedirectURIs") . '</td>';
 	print '<td>';
-	$uris = implode("\n", $object->getRedirectUrisArray());
-	print '<textarea class="flat minwidth400" name="redirect_uris" rows="3">' . dol_escape_htmltag($uris) . '</textarea>';
+	// A literal "\n" (backslash-n) stored in a URI is shown as a real line
+	// return so the textarea keeps one URI per line.
+	$uris = str_replace('\\n', "\n", implode("\n", $object->getRedirectUrisArray()));
+	print '<textarea class="flat minwidth400" name="redirect_uris" rows="3">' . dol_escape_htmltag($uris, 0, 1) . '</textarea>';
 	print '<br><span class="opacitymedium small">' . $langs->trans("RedirectURIsHelp") . '</span>';
 	print '</td></tr>';
 
