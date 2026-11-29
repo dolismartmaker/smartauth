@@ -52,6 +52,18 @@ if (preg_match('/\.(js|css|png|jpg|gif|ico|svg)$/i', $requestPath)) {
 }
 
 // ----------------------------------------------------------------------
+// Test-only seed routes (never exposed by public/index.php in production).
+// They let HTTP tests create the OAuth2 client and the internal user that
+// a consent-flow test needs, inside the same RAM SQLite database the live
+// requests use.
+// ----------------------------------------------------------------------
+if (strpos($requestPath, '/_test/') === 0) {
+    // The RAM DB + Dolibarr bootstrap happen below; seed routes are handled
+    // after it, so just flag the path here.
+    $GLOBALS['SMARTAUTH_TEST_SEED_PATH'] = $requestPath;
+}
+
+// ----------------------------------------------------------------------
 // RAM-backed SQLite database, scoped to the server port. Same pattern as
 // test/http/router.php so the two routers do not collide on disk.
 // ----------------------------------------------------------------------
@@ -233,6 +245,90 @@ $conf->global->SMARTAUTH_REGISTRATION_ENABLED = 1;
 // becomes a no-op because the file we just bootstrapped (master.inc.php)
 // already pulled in everything main.inc.php would.
 $_ENV['DOLIBARR_MAIN_INC'] = $dolibarrPath . '/main.inc.php';
+
+// ----------------------------------------------------------------------
+// Test-only seed routes. Handled here (after the Dolibarr bootstrap so
+// $db/$conf/$user are available) and never forwarded to public/index.php.
+// ----------------------------------------------------------------------
+if (!empty($GLOBALS['SMARTAUTH_TEST_SEED_PATH'])) {
+    $seedPath = $GLOBALS['SMARTAUTH_TEST_SEED_PATH'];
+    header('Content-Type: application/json');
+
+    if ($seedPath === '/_test/seed-oauth-client') {
+        require_once $projectRoot . '/class/smartauthoauthclient.class.php';
+        $clientId = $_GET['client_id'] ?? '';
+        if ($clientId === '') {
+            http_response_code(400);
+            echo json_encode(['error' => 'client_id required']);
+            exit;
+        }
+        $client = new SmartAuthOAuthClient($db);
+        if ($client->fetch(0, null, $clientId) > 0) {
+            echo json_encode(['client_pk' => (int) $client->id, 'reused' => true]);
+            exit;
+        }
+        $client = new SmartAuthOAuthClient($db);
+        $client->ref = 'TEST-' . $clientId;
+        $client->client_id = $clientId;
+        $client->name = $_GET['name'] ?? ('Test ' . $clientId);
+        $client->setRedirectUrisArray(array_filter(array_map('trim', explode(',', $_GET['redirect_uris'] ?? 'http://127.0.0.1:9/cb'))));
+        $client->setAllowedScopesArray(array_filter(array_map('trim', explode(',', $_GET['scopes'] ?? 'openid,profile,email'))));
+        $client->setAllowedGrantsArray(['authorization_code', 'refresh_token']);
+        $client->is_confidential = 0;
+        $client->require_pkce = (int) ($_GET['require_pkce'] ?? 1);
+        $client->access_token_lifetime = 3600;
+        $client->refresh_token_lifetime = 2592000;
+        $client->status = 1;
+        $client->entity = 1;
+        $result = $client->create($user);
+        if ($result > 0) {
+            $db->query("UPDATE " . MAIN_DB_PREFIX . "smartauth_oauth_clients SET status = 1, entity = 1 WHERE rowid = " . (int) $client->id);
+        }
+        echo json_encode(['client_pk' => $result > 0 ? (int) $client->id : -1, 'errors' => $result > 0 ? [] : (array) $client->errors]);
+        exit;
+    }
+
+    if ($seedPath === '/_test/seed-user') {
+        require_once DOL_DOCUMENT_ROOT . '/user/class/user.class.php';
+        $login = $_GET['login'] ?? '';
+        $pass = $_GET['pass'] ?? '';
+        if ($login === '' || $pass === '') {
+            http_response_code(400);
+            echo json_encode(['error' => 'login and pass required']);
+            exit;
+        }
+        $newUser = new User($db);
+        if ($newUser->fetch('', $login) > 0) {
+            echo json_encode(['user_id' => (int) $newUser->id, 'reused' => true]);
+            exit;
+        }
+        $newUser = new User($db);
+        $newUser->login = $login;
+        $newUser->lastname = 'Test';
+        $newUser->firstname = 'Consent';
+        $newUser->email = $login . '@example.test';
+        $newUser->admin = 0;
+        $newUser->statut = 1;
+        $newUser->entity = 1;
+        $result = $newUser->create($user);
+        if ($result > 0) {
+            // Write the password hash directly: User::setPassword() depends on
+            // the instance's MAIN_SECURITY_* config which the RAM fixture may
+            // not fully set, while SubjectAuthenticator uses password_verify().
+            $db->query("UPDATE " . MAIN_DB_PREFIX . "user SET statut = 1, pass_crypted = '" . $db->escape(password_hash($pass, PASSWORD_BCRYPT)) . "' WHERE rowid = " . (int) $newUser->id);
+        }
+        echo json_encode(['user_id' => $result > 0 ? (int) $newUser->id : -1, 'errors' => $result > 0 ? [] : (array) $newUser->errors]);
+        exit;
+    }
+
+    http_response_code(404);
+    echo json_encode(['error' => 'unknown seed route']);
+    exit;
+}
+
+// Allow internal Dolibarr users to obtain an SSO session in tests (the
+// consent-persistence path only applies to `user` subjects).
+$conf->global->SMARTAUTH_SSO_ALLOW_INTERNAL_USER = 1;
 
 // Hand off to the production entry point. From this line on, any forgotten
 // dol_include_once of a trait file inside an OAuth2 controller will fire
