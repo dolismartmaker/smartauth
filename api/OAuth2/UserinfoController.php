@@ -131,6 +131,13 @@ class UserinfoController
                         $claims['roles'] = $roles;
                     }
                 }
+                // Scope-gated: expose the user's own Dolibarr REST API key so OAuth
+                // clients (e.g. dolibarr-mcp) can call the Dolibarr API with the
+                // user's rights instead of a shared service key. User::fetch()
+                // decrypts llx_user.api_key. Never log this value.
+                if (in_array('dolibarr_api', $scopes, true) && !empty($user->api_key)) {
+                    $claims['dolibarr_api_key'] = $user->api_key;
+                }
             }
         }
 
